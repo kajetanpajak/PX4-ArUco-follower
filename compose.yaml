@@ -1,0 +1,25 @@
+name: px4-sim
+
+services:
+  sim:
+    build:
+      context: docker
+    image: px4-sim:1.17
+    ipc: host
+    init: true
+    stdin_open: true
+    tty: true
+    user: ubuntu
+    working_dir: /home/ubuntu/ros2_ws
+    gpus: all
+    mem_limit: 12g
+    memswap_limit: 12g
+    environment:
+      DISPLAY: ${DISPLAY:-:0}
+      XAUTHORITY: /tmp/px4-sim-x11/xauth
+      QT_X11_NO_MITSHM: "1"
+    volumes:
+      - .:/home/ubuntu/ros2_ws
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro
+      - ${HOME}/.cache/px4-sim-x11:/tmp/px4-sim-x11:ro # written by docker/x11-auth.sh
+    command: sleep infinity

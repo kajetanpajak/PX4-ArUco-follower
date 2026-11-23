@@ -1,0 +1,39 @@
+{
+  "name": "PX4 sim",
+  "dockerComposeFile": ["../compose.yaml"],
+  "service": "sim",
+  "workspaceFolder": "/home/ubuntu/ros2_ws",
+  "remoteUser": "ubuntu",
+
+  // X11 cookies, same as run.sh. Runs on the host before the container starts.
+  "initializeCommand": "bash \"${localWorkspaceFolder}/docker/x11-auth.sh\"",
+
+  // Keep the container (and PX4/Gazebo in it) running when VS Code closes.
+  "shutdownAction": "none",
+
+  "customizations": {
+    "vscode": {
+      "extensions": [
+        "llvm-vs-code-extensions.vscode-clangd",
+        "ms-python.python"
+      ],
+      "settings": {
+        "clangd.path": "/usr/bin/clangd",
+        // The "colcon build" task merges per-package compile commands here.
+        "clangd.arguments": [
+          "--compile-commands-dir=${workspaceFolder}/build",
+          "--header-insertion=never"
+        ],
+        // clangd and Microsoft's C/C++ IntelliSense conflict; keep clangd.
+        "C_Cpp.intelliSenseEngine": "disabled",
+
+        "python.defaultInterpreterPath": "/usr/bin/python3",
+        "python.analysis.extraPaths": [
+          "/opt/ros/jazzy/lib/python3.12/site-packages"
+        ],
+
+        "terminal.integrated.defaultProfile.linux": "bash"
+      }
+    }
+  }
+}
