@@ -25,4 +25,18 @@ cd ~/px4/PX4-Autopilot
 PX4_SYS_AUTOSTART=4014 PX4_SIM_MODEL=gz_x500_mono_cam_down PX4_GZ_WORLD=aruco \
   PX4_GZ_MODEL_POSE="6,4,0,0,0,0" ./build/px4_sitl_default/bin/px4
 
+# Terminal 2: agent + camera bridge + ArUco tracker
+colcon build --symlink-install && source install/setup.bash
+ros2 launch sim_bringup sim.launch.py
+
+# Terminal 3: register the flight mode with PX4
+source install/setup.bash
+ros2 launch sim_bringup follower.launch.py
 ```
+
+Then in the PX4 shell (terminal 1): `commander takeoff`, wait for it to climb, then `commander mode ext1`.
+
+The marker to follow is set in `src/sim_bringup/config/aruco.yaml`.
+
+Useful checks: `ros2 topic hz /camera/image_raw`, `ros2 topic echo /aruco_detections`,
+`ros2 run rqt_image_view rqt_image_view /aruco_tracker/debug`.

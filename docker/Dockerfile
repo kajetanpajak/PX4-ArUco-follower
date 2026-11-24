@@ -67,8 +67,7 @@ USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
     ros-jazzy-ros-gz-bridge \
     ros-jazzy-ros-gz-image \
-    ros-jazzy-cv-bridge \
-    python3-opencv \
+    ros-jazzy-aruco-opencv \
     clangd \
     && rm -rf /var/lib/apt/lists/*
 
