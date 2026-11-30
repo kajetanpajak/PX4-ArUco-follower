@@ -14,6 +14,9 @@
   <exec_depend>ros_gz_bridge</exec_depend>
   <exec_depend>aruco_opencv</exec_depend>
   <exec_depend>object_follower</exec_depend>
+  <exec_depend>rclpy</exec_depend>
+  <exec_depend>ros_gz_interfaces</exec_depend>
+  <exec_depend>rosgraph_msgs</exec_depend>
 
   <export>
     <build_type>ament_cmake</build_type>

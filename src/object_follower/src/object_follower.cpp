@@ -27,7 +27,7 @@ class ObjectFollowMode : public px4_ros2::ModeBase {
     _local_position = std::make_shared<px4_ros2::OdometryLocalPosition>(*this);
 
     _search_altitude_m = node.declare_parameter("search_altitude", 10.0);
-    _approach_altitude_m = node.declare_parameter("approach_altitude", 2.0);
+    _approach_altitude_m = node.declare_parameter("approach_altitude", 2.5);
     _search_yaw_rate_rad_s = node.declare_parameter("search_yaw_rate", 0.3);
     _lost_timeout_s = node.declare_parameter("lost_timeout", 3.0);
     _marker_id = node.declare_parameter("marker_id", 0);

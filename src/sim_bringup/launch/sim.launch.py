@@ -33,15 +33,37 @@ def camera_bridge(context):
         output='screen',
     )]
 
+def target_position_bridge(context):
+    world = LaunchConfiguration('world').perform(context)
+    
+    pose_srv = f'/world/{world}/set_pose'
+    clock = f'/world/{world}/clock'
+    return [Node(
+        package='ros_gz_bridge',
+        executable='parameter_bridge',
+        name='target_position_bridge',
+        arguments=[
+            f'{pose_srv}@ros_gz_interfaces/srv/SetEntityPose',
+            f'{clock}@rosgraph_msgs/msg/Clock[gz.msgs.Clock',
+        ],
+        remappings=[(clock, '/clock'),],
+        output='screen',
+    )]
+
 
 def generate_launch_description():
     aruco_config = os.path.join(
         get_package_share_directory('sim_bringup'), 'config', 'aruco.yaml')
+    
+    target_sdf = os.path.join(
+    get_package_share_directory('sim_bringup'),
+    'models', 'moving_target', 'model.sdf')
 
     return LaunchDescription([
-        DeclareLaunchArgument('world', default_value='aruco'),
+        DeclareLaunchArgument('world', default_value='default'),
         DeclareLaunchArgument('model', default_value='x500_mono_cam_down_0'),
         DeclareLaunchArgument('start_agent', default_value='true'),
+        DeclareLaunchArgument('target_model', default_value='moving_target'),
 
         ExecuteProcess(
             cmd=['MicroXRCEAgent', 'udp4', '-p', '8888'],
@@ -60,4 +82,43 @@ def generate_launch_description():
             parameters=[aruco_config],
             output='screen',
         ),
+        
+        ExecuteProcess(
+            cmd=[
+                'gz', 'service',
+                '-s', ['/world/', LaunchConfiguration('world'), '/create'],
+                '--reqtype', 'gz.msgs.EntityFactory',
+                '--reptype', 'gz.msgs.Boolean',
+                '--timeout', '5000',
+                '--req',
+                [
+                    f'sdf_filename: "{target_sdf}", name: "',
+                    LaunchConfiguration('target_model'),
+                    '", allow_renaming: false',
+                ],
+            ],
+            output='screen',
+        ),
+
+        OpaqueFunction(function=target_position_bridge),
+
+        Node(
+            package='sim_bringup',
+            executable='move_target.py',
+            name='move_target',
+            parameters=[{
+                'use_sim_time': True,
+                'world': LaunchConfiguration('world'),
+                'entity': LaunchConfiguration('target_model'),
+                'length': 4.0,
+                'width': 3.0,
+                'speed': 0.2,
+                'start_x': 0.0,
+                'start_y': 0.0,
+                'z': 0.0,
+                'start_delay': 5.0,
+            }],
+            output='screen',
+        ),
+
     ])
