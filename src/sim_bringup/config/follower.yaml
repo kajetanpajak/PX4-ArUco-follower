@@ -1,0 +1,9 @@
+object_follower:
+  ros__parameters:
+    # Above everything near the town's streets (up to ~7.5 m, see
+    # worlds/generate_town.py), so the marker can hide under things while the
+    # drone stays clear of them.
+    approach_altitude: 9.0   # [m] following height
+    search_altitude: 14.0    # [m] wider view while searching
+    lost_timeout: 1.0        # [s] no detection this long = lost
+    reacquire_wait: 3.0      # [s] wait at the last known position before searching

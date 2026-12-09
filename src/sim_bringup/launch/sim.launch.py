@@ -18,6 +18,9 @@ from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
+# PX4 starts Gazebo with $PX4_GZ_WORLDS/<world>.sdf (town.sdf: symlink, see Dockerfile).
+PX4_GZ_WORLDS = '/home/ubuntu/px4/PX4-Autopilot/Tools/simulation/gz/worlds'
+
 
 def detect_world(context):
     """Set the 'world' launch configuration from the running Gazebo.
@@ -79,6 +82,71 @@ def target_position_bridge(context):
     )]
 
 
+def move_target(context):
+    world = LaunchConfiguration('world').perform(context)
+    defaults = {
+        'use_sim_time': True,
+        'world': world,
+        'entity': LaunchConfiguration('target_model').perform(context),
+        'length': 4.0,
+        'width': 3.0,
+        'speed': 0.2,
+        'start_x': 0.0,
+        'start_y': 0.0,
+        'z': 0.0,
+        'start_delay': 5.0,
+    }
+    # Per-world settings (the target's route), on top of the defaults.
+    world_config = os.path.join(
+        get_package_share_directory('sim_bringup'), 'config', 'worlds', f'{world}.yaml')
+    parameters = [defaults]
+    if os.path.isfile(world_config):
+        parameters.append(world_config)
+    return [Node(
+        package='sim_bringup',
+        executable='move_target.py',
+        name='move_target',
+        parameters=parameters,
+        output='screen',
+    )]
+
+
+def visualization(context):
+    """RViz with the drone camera and a map of the world (sim_viz.py)."""
+    world = LaunchConfiguration('world').perform(context)
+    share = get_package_share_directory('sim_bringup')
+    world_sdf = os.path.join(PX4_GZ_WORLDS, f'{world}.sdf')
+    condition = IfCondition(LaunchConfiguration('rviz'))
+    return [
+        Node(
+            package='sim_bringup',
+            executable='sim_viz.py',
+            name='sim_viz',
+            parameters=[
+                os.path.join(share, 'config', 'aruco.yaml'),  # marker_id
+                {
+                    'use_sim_time': True,
+                    'world': world,
+                    'world_sdf': world_sdf if os.path.isfile(world_sdf) else '',
+                    'drone': LaunchConfiguration('model').perform(context),
+                    'target': LaunchConfiguration('target_model').perform(context),
+                },
+            ],
+            condition=condition,
+            output='screen',
+        ),
+        Node(
+            package='rviz2',
+            executable='rviz2',
+            name='rviz2',
+            arguments=['-d', os.path.join(share, 'rviz', 'sim.rviz')],
+            parameters=[{'use_sim_time': True}],
+            condition=condition,
+            output='log',
+        ),
+    ]
+
+
 def generate_launch_description():
     aruco_config = os.path.join(
         get_package_share_directory('sim_bringup'), 'config', 'aruco.yaml')
@@ -93,6 +161,7 @@ def generate_launch_description():
         DeclareLaunchArgument('model', default_value='x500_mono_cam_down_0'),
         DeclareLaunchArgument('start_agent', default_value='true'),
         DeclareLaunchArgument('target_model', default_value='moving_target'),
+        DeclareLaunchArgument('rviz', default_value='true'),
 
         ExecuteProcess(
             cmd=['MicroXRCEAgent', 'udp4', '-p', '8888'],
@@ -131,23 +200,8 @@ def generate_launch_description():
 
         OpaqueFunction(function=target_position_bridge),
 
-        Node(
-            package='sim_bringup',
-            executable='move_target.py',
-            name='move_target',
-            parameters=[{
-                'use_sim_time': True,
-                'world': LaunchConfiguration('world'),
-                'entity': LaunchConfiguration('target_model'),
-                'length': 4.0,
-                'width': 3.0,
-                'speed': 0.2,
-                'start_x': 0.0,
-                'start_y': 0.0,
-                'z': 0.0,
-                'start_delay': 5.0,
-            }],
-            output='screen',
-        ),
+        OpaqueFunction(function=move_target),
+
+        OpaqueFunction(function=visualization),
 
     ])

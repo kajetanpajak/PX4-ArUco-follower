@@ -3,7 +3,7 @@ project(sim_bringup)
 
 find_package(ament_cmake REQUIRED)
 
-install(DIRECTORY launch config models
+install(DIRECTORY launch config models rviz
     DESTINATION share/${PROJECT_NAME})
 
 # Generated worlds: built into build/, installed to share/sim_bringup/worlds.
@@ -20,7 +20,7 @@ add_custom_target(worlds ALL DEPENDS ${TOWN_SDF})
 install(FILES ${TOWN_SDF} DESTINATION share/${PROJECT_NAME}/worlds)
 
 install(
-  PROGRAMS scripts/move_target.py
+  PROGRAMS scripts/move_target.py scripts/sim_viz.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

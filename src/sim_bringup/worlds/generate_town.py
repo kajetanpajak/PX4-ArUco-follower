@@ -48,6 +48,13 @@ FACADES = [
 
 rng = random.Random(7)  # fixed seed: same world every run
 
+# Heights of the flat ground layers [m]. Keep them centimetres apart: surfaces
+# closer than that flicker (z-fighting) when seen from a distance.
+Z_PAVED = 0.04      # park lawn, plaza
+Z_ROAD = 0.05       # asphalt
+Z_MARKING = 0.08    # lane lines on the asphalt
+Z_SIDEWALK = 0.12   # sidewalks: a curb above the road
+
 
 def material(color):
     r, g, b = color
@@ -131,19 +138,44 @@ def building(name, x0, x1, y0, y1, h, color=None):
 def streets():
     """Asphalt, sidewalks and lane markings. Visual only: nothing to collide with."""
     m = Model('streets')
-    road_z, walk_z = (0.0, 0.02), (0.0, 0.04)
-    for y in (-ROUTE_Y, ROUTE_Y):  # east-west streets
-        m.box(-EXTENT, EXTENT, y - STREET_HALF, y + STREET_HALF, *road_z, ASPHALT, collide=False)
+
+    def spans(lo, hi, gaps):
+        """[lo, hi] minus the (a, b) gaps, as a list of (a, b)."""
+        out, start = [], lo
+        for a, b in sorted(gaps):
+            if a > start:
+                out.append((start, a))
+            start = max(start, b)
+        if start < hi:
+            out.append((start, hi))
+        return out
+
+    # Asphalt: the east-west streets run through, the north-south ones stop at
+    # them, so no two road surfaces overlap.
+    for y in (-ROUTE_Y, ROUTE_Y):
+        m.box(-EXTENT, EXTENT, y - STREET_HALF, y + STREET_HALF, 0.0, Z_ROAD, ASPHALT,
+              collide=False)
+    for x in (-ROUTE_X, ROUTE_X):
+        for a, b in spans(-EXTENT, EXTENT, [(y - STREET_HALF, y + STREET_HALF)
+                                            for y in (-ROUTE_Y, ROUTE_Y)]):
+            m.box(x - STREET_HALF, x + STREET_HALF, a, b, 0.0, Z_ROAD, ASPHALT, collide=False)
+
+    # Sidewalks stop at the crossing roads. The east-west ones cover the
+    # corner squares, the north-south ones stop short of them.
+    for y in (-ROUTE_Y, ROUTE_Y):
         for s in (-1, 1):
             e = y + s * STREET_HALF
-            m.box(-EXTENT, EXTENT, min(e, e + s * WALK), max(e, e + s * WALK), *walk_z,
-                  SIDEWALK, collide=False)
-    for x in (-ROUTE_X, ROUTE_X):  # north-south streets
-        m.box(x - STREET_HALF, x + STREET_HALF, -EXTENT, EXTENT, *road_z, ASPHALT, collide=False)
+            for a, b in spans(-EXTENT, EXTENT, [(x - STREET_HALF, x + STREET_HALF)
+                                                for x in (-ROUTE_X, ROUTE_X)]):
+                m.box(a, b, min(e, e + s * WALK), max(e, e + s * WALK), 0.0, Z_SIDEWALK,
+                      SIDEWALK, collide=False)
+    for x in (-ROUTE_X, ROUTE_X):
         for s in (-1, 1):
             e = x + s * STREET_HALF
-            m.box(min(e, e + s * WALK), max(e, e + s * WALK), -EXTENT, EXTENT, *walk_z,
-                  SIDEWALK, collide=False)
+            for a, b in spans(-EXTENT, EXTENT, [(y - STREET_HALF - WALK, y + STREET_HALF + WALK)
+                                                for y in (-ROUTE_Y, ROUTE_Y)]):
+                m.box(min(e, e + s * WALK), max(e, e + s * WALK), a, b, 0.0, Z_SIDEWALK,
+                      SIDEWALK, collide=False)
 
     # Dashed centre lines, skipping intersections.
     def clear_of_crossings(v, crossings):
@@ -153,10 +185,10 @@ def streets():
     while d < EXTENT - 2:
         if clear_of_crossings(d + 1.5, (-ROUTE_X, ROUTE_X)):
             for y in (-ROUTE_Y, ROUTE_Y):
-                m.box(d, d + 3, y - 0.08, y + 0.08, 0.0, 0.025, WHITE, collide=False)
+                m.box(d, d + 3, y - 0.08, y + 0.08, 0.0, Z_MARKING, WHITE, collide=False)
         if clear_of_crossings(d + 1.5, (-ROUTE_Y, ROUTE_Y)):
             for x in (-ROUTE_X, ROUTE_X):
-                m.box(x - 0.08, x + 0.08, d, d + 3, 0.0, 0.025, WHITE, collide=False)
+                m.box(x - 0.08, x + 0.08, d, d + 3, 0.0, Z_MARKING, WHITE, collide=False)
         d += 7
     return m
 
@@ -164,15 +196,15 @@ def streets():
 def plaza_and_helipad():
     """Open paved square south-west of the loop; the drone spawns on the pad."""
     m = Model('plaza')
-    m.box(-28, -12, -44, -27, 0.0, 0.03, PAVING, collide=False)
+    m.box(-28, -12, -44, -27, 0.0, Z_PAVED, PAVING, collide=False)
     cx, cy = -20.0, -34.0
-    m.add('cylinder', (3.0, 0.02), (cx, cy, 0.04), (0.25, 0.25, 0.27), collide=False)
-    m.add('cylinder', (2.6, 0.02), (cx, cy, 0.045), (0.85, 0.75, 0.2), collide=False)
-    m.add('cylinder', (2.4, 0.02), (cx, cy, 0.05), (0.25, 0.25, 0.27), collide=False)
-    # The "H".
-    m.box(cx - 1.0, cx - 0.6, cy - 1.3, cy + 1.3, 0.0, 0.065, WHITE, collide=False)
-    m.box(cx + 0.6, cx + 1.0, cy - 1.3, cy + 1.3, 0.0, 0.065, WHITE, collide=False)
-    m.box(cx - 0.6, cx + 0.6, cy - 0.2, cy + 0.2, 0.0, 0.065, WHITE, collide=False)
+    # Pad, yellow ring, pad again, "H": each layer 3 cm above the last.
+    for radius, top, c in ((3.0, 0.07, (0.25, 0.25, 0.27)), (2.6, 0.10, (0.85, 0.75, 0.2)),
+                           (2.4, 0.13, (0.25, 0.25, 0.27))):
+        m.add('cylinder', (radius, top), (cx, cy, top / 2), c, collide=False)
+    m.box(cx - 1.0, cx - 0.6, cy - 1.3, cy + 1.3, 0.0, 0.16, WHITE, collide=False)
+    m.box(cx + 0.6, cx + 1.0, cy - 1.3, cy + 1.3, 0.0, 0.16, WHITE, collide=False)
+    m.box(cx - 0.6, cx + 0.6, cy - 0.2, cy + 0.2, 0.0, 0.16, WHITE, collide=False)
     return m
 
 
@@ -185,10 +217,10 @@ def viaduct():
     for s in (-1, 1):
         m.box(s * half_w - 0.15, s * half_w + 0.15, -EXTENT, EXTENT, z1, z1 + 0.8, CONCRETE)
     # Asphalt and lane markings on top.
-    m.box(-half_w + 0.15, half_w - 0.15, -EXTENT, EXTENT, z1, z1 + 0.02, ASPHALT, collide=False)
+    m.box(-half_w + 0.15, half_w - 0.15, -EXTENT, EXTENT, z1, z1 + 0.05, ASPHALT, collide=False)
     d = -EXTENT + 1
     while d < EXTENT - 4:
-        m.box(-0.08, 0.08, d, d + 3, z1, z1 + 0.03, WHITE, collide=False)
+        m.box(-0.08, 0.08, d, d + 3, z1, z1 + 0.08, WHITE, collide=False)
         d += 7
     # Pillar pairs with a cap beam, kept off the streets and sidewalks.
     for y in (-62, -48, -34, -10, 0, 10, 34, 48, 62):
@@ -237,7 +269,7 @@ def gas_station():
     m = Model('gas_station')
     x = ROUTE_X
     m.box(x - 5, x + 5, -5, 5, 4.4, 4.9, WHITE)                    # canopy
-    m.box(x - 5.05, x + 5.05, -5.05, 5.05, 4.4, 4.6, (0.8, 0.12, 0.1))  # red trim
+    m.box(x - 5.05, x + 5.05, -5.05, 5.05, 4.37, 4.6, (0.8, 0.12, 0.1))  # red trim
     for px in (x - 4.4, x + 4.4):
         for py in (-4.4, 4.4):
             m.add('cylinder', (0.2, 4.4), (px, py, 2.2), (0.8, 0.8, 0.8))
@@ -268,8 +300,8 @@ def trees():
 
 def park():
     m = Model('park')
-    m.box(-13.5, -5, -13.5, 13.5, 0.0, 0.03, (0.30, 0.52, 0.27), collide=False)
-    m.box(5, 13.5, -13.5, 0, 0.0, 0.03, (0.30, 0.52, 0.27), collide=False)
+    m.box(-13.5, -5, -13.5, 13.5, 0.0, Z_PAVED, (0.30, 0.52, 0.27), collide=False)
+    m.box(5, 13.5, -13.5, 0, 0.0, Z_PAVED, (0.30, 0.52, 0.27), collide=False)
     return m
 
 

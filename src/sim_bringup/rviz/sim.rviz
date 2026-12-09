@@ -1,0 +1,194 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+    Property Tree Widget:
+      Expanded: ~
+      Splitter Ratio: 0.5
+    Help Height: 0
+    Tree Height: 300
+  - Class: rviz_common/Views
+    Name: Views
+    Expanded:
+      - /Current View1
+    Splitter Ratio: 0.5
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: false
+      Cell Size: 10
+      Plane Cell Count: 20
+      Reference Frame: map
+      Color: 160; 160; 164
+      Alpha: 0.3
+      Line Style:
+        Value: Lines
+        Line Width: 0.03
+      Normal Cell Count: 0
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0
+      Plane: XY
+      Value: false
+    - Class: rviz_default_plugins/MarkerArray
+      Name: World
+      Enabled: true
+      Namespaces:
+        world: true
+      Topic:
+        Value: /viz/world
+        Depth: 1
+        Durability Policy: Transient Local
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Scene
+      Enabled: true
+      Topic:
+        Value: /viz/scene
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Value: true
+    - Class: rviz_default_plugins/Path
+      Name: Drone trail
+      Enabled: true
+      Topic:
+        Value: /viz/drone_path
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Line Style: Billboards
+      Line Width: 0.12
+      Color: 60; 150; 255
+      Alpha: 0.9
+      Buffer Length: 1
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0
+      Pose Style: None
+      Value: true
+    - Class: rviz_default_plugins/Path
+      Name: Target trail
+      Enabled: true
+      Topic:
+        Value: /viz/target_path
+        Depth: 5
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+      Line Style: Billboards
+      Line Width: 0.12
+      Color: 255; 80; 60
+      Alpha: 0.9
+      Buffer Length: 1
+      Offset:
+        X: 0
+        Y: 0
+        Z: 0.05
+      Pose Style: None
+      Value: true
+    - Class: rviz_default_plugins/TF
+      Name: TF
+      Enabled: false
+      Show Names: true
+      Show Axes: true
+      Show Arrows: false
+      Marker Scale: 2
+      Update Interval: 0
+      Frame Timeout: 15
+      Frames:
+        All Enabled: true
+      Value: false
+    - Class: rviz_default_plugins/Image
+      Name: Drone camera
+      Enabled: true
+      Topic:
+        Value: /aruco_tracker/debug
+        Depth: 2
+        Durability Policy: Volatile
+        History Policy: Keep Last
+        Reliability Policy: Best Effort
+      Normalize Range: true
+      Max Value: 1
+      Min Value: 0
+      Median window: 5
+      Value: true
+  Enabled: true
+  Global Options:
+    Background Color: 235; 238; 242
+    Fixed Frame: map
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/Interact
+      Hide Inactive Objects: true
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+    - Class: rviz_default_plugins/FocusCamera
+    - Class: rviz_default_plugins/Measure
+      Line color: 128; 128; 0
+  Transformation:
+    Current:
+      Class: rviz_default_plugins/TF
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Name: Current View
+      Target Frame: drone
+      Distance: 45
+      Pitch: 0.75
+      Yaw: 3.9
+      Focal Point:
+        X: 0
+        Y: 0
+        Z: 0
+      Focal Shape Fixed Size: true
+      Focal Shape Size: 0.05
+      Invert Z Axis: false
+      Near Clip Distance: 0.5
+      Value: Orbit (rviz_default_plugins)
+    Saved:
+      - Class: rviz_default_plugins/TopDownOrtho
+        Name: Top down (whole town)
+        Target Frame: map
+        Scale: 9
+        Angle: 0
+        X: 0
+        Y: 0
+        Invert Z Axis: false
+        Near Clip Distance: 0.5
+        Value: TopDownOrtho (rviz_default_plugins)
+      - Class: rviz_default_plugins/Orbit
+        Name: Follow drone
+        Target Frame: drone
+        Distance: 45
+        Pitch: 0.75
+        Yaw: 3.9
+        Focal Point:
+          X: 0
+          Y: 0
+          Z: 0
+        Focal Shape Fixed Size: true
+        Focal Shape Size: 0.05
+        Invert Z Axis: false
+        Near Clip Distance: 0.5
+        Value: Orbit (rviz_default_plugins)
+Window Geometry:
+  Displays:
+    collapsed: true
+  Views:
+    collapsed: false
+  Drone camera:
+    collapsed: false
+  Height: 1000
+  Width: 1700
+  Hide Left Dock: false
+  Hide Right Dock: false

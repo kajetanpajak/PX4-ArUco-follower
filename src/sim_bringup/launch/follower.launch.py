@@ -11,14 +11,16 @@ from launch_ros.actions import Node
 
 
 def generate_launch_description():
-    aruco_config = os.path.join(
-        get_package_share_directory('sim_bringup'), 'config', 'aruco.yaml')
+    config_dir = os.path.join(get_package_share_directory('sim_bringup'), 'config')
 
     return LaunchDescription([
         Node(
             package='object_follower',
             executable='object_follower',
-            parameters=[aruco_config],
+            parameters=[
+                os.path.join(config_dir, 'aruco.yaml'),     # marker_id
+                os.path.join(config_dir, 'follower.yaml'),
+            ],
             output='screen',
         ),
     ])
