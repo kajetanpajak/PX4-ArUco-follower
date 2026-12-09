@@ -7,3 +7,6 @@ object_follower:
     search_altitude: 14.0    # [m] wider view while searching
     lost_timeout: 1.0        # [s] no detection this long = lost
     reacquire_wait: 3.0      # [s] wait at the last known position before searching
+    predict_horizon: 4.0     # [s] how long to extrapolate a lost marker's track
+    filter_alpha: 0.3        # position gain of the alpha-beta filter (0..1)
+    filter_beta: 0.05        # velocity gain of the alpha-beta filter

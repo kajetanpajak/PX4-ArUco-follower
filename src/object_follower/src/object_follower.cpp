@@ -5,8 +5,14 @@
 // aruco_opencv, marker poses in the camera optical frame. Only the marker with
 // the configured marker_id is followed. Assumes the downward camera of the
 // x500_mono_cam_down model.
+//
+// The marker's horizontal position and velocity are tracked with an
+// alpha-beta filter (constant-velocity model). When the marker is lost the
+// drone flies to where the filter predicts it is, for up to predict_horizon
+// seconds, and only then waits and falls back to searching.
 
 #include <Eigen/Core>
+#include <algorithm>
 #include <aruco_opencv_msgs/msg/aruco_detection.hpp>
 #include <cmath>
 #include <geometry_msgs/msg/pose.hpp>
@@ -35,6 +41,9 @@ public:
     _lost_timeout_s = node.declare_parameter("lost_timeout", 3.0);
     _reacquire_wait_s = node.declare_parameter("reacquire_wait", 3.0);
     _marker_id = node.declare_parameter("marker_id", 0);
+    _predict_horizon_s = node.declare_parameter("predict_horizon", 4.0);
+    _filter_alpha = node.declare_parameter("filter_alpha", 0.3);
+    _filter_beta = node.declare_parameter("filter_beta", 0.05);
 
     _detection_sub =
         node.create_subscription<aruco_opencv_msgs::msg::ArucoDetection>(
@@ -76,24 +85,30 @@ public:
     } break;
 
     case State::Approach: {
-      // Fly over the last known marker position. Re-targeting on every
-      // detection is what makes this follow a moving marker.
-      const Eigen::Vector3f target{_marker_ned.x(), _marker_ned.y(),
+      // Fly over the estimated marker position. Re-targeting on every
+      // update is what makes this follow a moving marker; the prediction
+      // also makes up for the time since the last detection.
+      const Eigen::Vector2f marker = predictedMarker();
+      const Eigen::Vector3f target{marker.x(), marker.y(),
                                    -_approach_altitude_m};
       _goto_setpoint->update(target);
 
       if (!marker_fresh) {
         RCLCPP_WARN(_node.get_logger(),
-                    "Marker lost, flying to its last known position");
+                    "Marker lost, flying to its predicted position "
+                    "(velocity %.2f, %.2f m/s)",
+                    _marker_vel_ne.x(), _marker_vel_ne.y());
         _arrived = false;
         _state = State::Reacquire;
       }
     } break;
 
     case State::Reacquire: {
-      // Same setpoint as Approach: no new detections, so it stays at the
-      // last known position. Wait there a little before giving up.
-      const Eigen::Vector3f target{_marker_ned.x(), _marker_ned.y(),
+      // Same setpoint as Approach: no new detections, so the target moves
+      // along the predicted track, then stops after predict_horizon. Wait
+      // there a little before giving up.
+      const Eigen::Vector2f marker = predictedMarker();
+      const Eigen::Vector3f target{marker.x(), marker.y(),
                                    -_approach_altitude_m};
       _goto_setpoint->update(target);
 
@@ -103,16 +118,21 @@ public:
         break;
       }
 
+      // Only count arrival once the prediction has stopped moving, otherwise
+      // the wait could start (and run out) while still chasing the track.
+      const bool prediction_done =
+          (_node.now() - _last_marker_time).seconds() >= _predict_horizon_s;
       const Eigen::Vector3f position = _local_position->positionNed();
-      if (!_arrived && (position - target).head<2>().norm() < kArrivedRadiusM) {
+      if (!_arrived && prediction_done &&
+          (position - target).head<2>().norm() < kArrivedRadiusM) {
         _arrived = true;
         _arrived_time = _node.now();
       }
       if (_arrived &&
           (_node.now() - _arrived_time).seconds() > _reacquire_wait_s) {
         RCLCPP_WARN(_node.get_logger(),
-                    "Marker not at its last known position, searching");
-        _search_center_ned = _marker_ned;
+                    "Marker not at its predicted position, searching");
+        _search_center_ned = {marker.x(), marker.y(), 0.f};
         _search_heading_rad = _local_position->heading();
         _state = State::Search;
       }
@@ -146,14 +166,50 @@ private:
     // to chase the marker, the camera looks sideways by that much.
     const Eigen::Vector3f offset_ned = _attitude->attitude() * offset_frd;
 
-    _marker_ned = _local_position->positionNed() + offset_ned;
-    _last_marker_time = _node.now();
-    _has_marker = true;
+    const Eigen::Vector3f marker_ned =
+        _local_position->positionNed() + offset_ned;
+    updateFilter(marker_ned.head<2>(), _node.now());
+  }
+
+  // Alpha-beta filter: predict with constant velocity, then pull position
+  // and velocity towards the measurement. Bigger alpha/beta = trusts
+  // detections more (faster reaction, noisier velocity).
+  void updateFilter(const Eigen::Vector2f &measured_ne,
+                    const rclcpp::Time &now) {
+    // Fresh start when there is no usable history: first detection, or found
+    // again while searching (old velocity says nothing anymore).
+    if (!_has_marker || _state == State::Search) {
+      _marker_ne = measured_ne;
+      _marker_vel_ne.setZero();
+      _last_marker_time = now;
+      _has_marker = true;
+      return;
+    }
+
+    const float dt = static_cast<float>((now - _last_marker_time).seconds());
+    const Eigen::Vector2f predicted = _marker_ne + _marker_vel_ne * dt;
+    const Eigen::Vector2f residual = measured_ne - predicted;
+
+    _marker_ne = predicted + _filter_alpha * residual;
+    if (dt > kMinFilterDtS) {
+      _marker_vel_ne += (_filter_beta / dt) * residual;
+    }
+    _last_marker_time = now;
+  }
+
+  // Estimated marker position now: extrapolated from the last detection,
+  // but no further than predict_horizon (the guess gets worse with time).
+  Eigen::Vector2f predictedMarker() const {
+    const double since_s = (_node.now() - _last_marker_time).seconds();
+    const float t = static_cast<float>(std::clamp(since_s, 0.0,
+                                                  _predict_horizon_s));
+    return _marker_ne + _marker_vel_ne * t;
   }
 
   enum class State { Search, Approach, Reacquire };
 
   static constexpr float kArrivedRadiusM = 1.0f;
+  static constexpr float kMinFilterDtS = 1e-3f;
 
   rclcpp::Node &_node;
   std::shared_ptr<px4_ros2::MulticopterGotoSetpointType> _goto_setpoint;
@@ -167,7 +223,9 @@ private:
   Eigen::Vector3f _search_center_ned{Eigen::Vector3f::Zero()};
   float _search_heading_rad{0.f};
 
-  Eigen::Vector3f _marker_ned{Eigen::Vector3f::Zero()};
+  // Filter state, horizontal NED (north, east).
+  Eigen::Vector2f _marker_ne{Eigen::Vector2f::Zero()};
+  Eigen::Vector2f _marker_vel_ne{Eigen::Vector2f::Zero()};
   rclcpp::Time _last_marker_time;
   bool _has_marker{false};
 
@@ -179,6 +237,9 @@ private:
   float _search_yaw_rate_rad_s;
   double _lost_timeout_s;
   double _reacquire_wait_s;
+  double _predict_horizon_s;
+  float _filter_alpha;
+  float _filter_beta;
 };
 
 int main(int argc, char *argv[]) {
