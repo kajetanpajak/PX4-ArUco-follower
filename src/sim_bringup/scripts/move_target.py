@@ -5,6 +5,8 @@ Two kinds of route:
   - waypoints (per world, see config/worlds/<world>.yaml): a smooth closed
     curve through the points, the target turned along its direction of travel;
   - otherwise a rectangle given by start_x/start_y/length/width.
+
+All parameters except world can be changed at runtime (ros2 param set).
 """
 
 import bisect
@@ -12,6 +14,7 @@ import math
 
 import rclpy
 from rclpy.node import Node
+from rcl_interfaces.msg import SetParametersResult
 from rclpy.parameter import Parameter
 from ros_gz_interfaces.msg import Entity
 from ros_gz_interfaces.srv import SetEntityPose
@@ -85,44 +88,14 @@ class MoveTarget(Node):
         world = self.get_parameter('world').value
         assert world is not None, 'Parameter "world" is not set'
         self.world: str = world
-        entity = self.get_parameter('entity').value
-        assert entity is not None, 'Parameter "entity" is not set'
-        self.entity: str = entity
-        length = self.get_parameter('length').value
-        assert length is not None, 'Parameter "length" is not set'
-        self.length: float = length
-        width = self.get_parameter('width').value
-        assert width is not None, 'Parameter "width" is not set'
-        self.width: float = width
-        speed = self.get_parameter('speed').value
-        assert speed is not None, 'Parameter "speed" is not set'
-        self.speed: float = speed
-        x0 = self.get_parameter('start_x').value
-        assert x0 is not None, 'Parameter "start_x" is not set'
-        self.x0: float = x0
-        y0 = self.get_parameter('start_y').value
-        assert y0 is not None, 'Parameter "start_y" is not set'
-        self.y0: float = y0
-        z = self.get_parameter('z').value
-        assert z is not None, 'Parameter "z" is not set'
-        self.z: float = z
-        delay = self.get_parameter('start_delay').value
-        assert delay is not None, 'Parameter "start_delay" is not set'
-        self.delay: float = delay
 
-        if self.length <= 0 or self.width <= 0 or self.speed < 0:
-            raise ValueError('Dimensions must be positive and speed nonnegative')
-
-        waypoints = self.get_parameter('waypoints').value
-        self.loop: SmoothLoop | None = None
-        if waypoints:
-            if len(waypoints) % 2 or len(waypoints) < 6:
-                raise ValueError('waypoints must be x, y pairs, at least 3 of them')
-            points = list(zip(waypoints[0::2], waypoints[1::2]))
-            self.loop = SmoothLoop(points)
-            self.get_logger().info(
-                f'Route: {len(points)} waypoints, {self.loop.length:.0f} m, '
-                f'{self.loop.length / self.speed if self.speed else math.inf:.0f} s per lap')
+        error = self.check_parameters(self.get_parameters(
+            ['length', 'width', 'speed', 'waypoints']))
+        if error:
+            raise ValueError(error)
+        self.load_parameters()
+        self.add_on_set_parameters_callback(self.on_set_parameters)
+        self.add_post_set_parameters_callback(self.on_parameters_set)
 
         self.client = self.create_client(
             SetEntityPose,
@@ -131,10 +104,54 @@ class MoveTarget(Node):
 
         self.start_time = None
         self.previous_time = None
+        self.distance = 0.0        # along the route, integrated from speed
         self.pending = None
 
         # Uses simulation time when use_sim_time:=true.
         self.timer = self.create_timer(1.0 / 60.0, self.update)
+
+    @staticmethod
+    def check_parameters(params):
+        """Reason why these values are not usable, or None if they are."""
+        for p in params:
+            if p.name == 'world':
+                return 'world cannot be changed at runtime'
+            if p.name in ('length', 'width') and p.value <= 0:
+                return f'{p.name} must be > 0'
+            if p.name == 'speed' and p.value < 0:
+                return 'speed must be >= 0'
+            if p.name == 'waypoints' and p.value is not None and len(p.value) and (
+                    len(p.value) % 2 or len(p.value) < 6):
+                return 'waypoints must be x, y pairs, at least 3 of them'
+        return None
+
+    def on_set_parameters(self, params):
+        error = self.check_parameters(params)
+        return SetParametersResult(successful=error is None, reason=error or '')
+
+    def on_parameters_set(self, params):
+        self.load_parameters()
+        for p in params:
+            self.get_logger().info(f'Parameter {p.name} = {p.value}')
+
+    def load_parameters(self):
+        self.entity: str = self.get_parameter('entity').value
+        self.length: float = self.get_parameter('length').value
+        self.width: float = self.get_parameter('width').value
+        self.speed: float = self.get_parameter('speed').value
+        self.x0: float = self.get_parameter('start_x').value
+        self.y0: float = self.get_parameter('start_y').value
+        self.z: float = self.get_parameter('z').value
+        self.delay: float = self.get_parameter('start_delay').value
+
+        waypoints = self.get_parameter('waypoints').value
+        self.loop: SmoothLoop | None = None
+        if waypoints is not None and len(waypoints):
+            points = list(zip(waypoints[0::2], waypoints[1::2]))
+            self.loop = SmoothLoop(points)
+            self.get_logger().info(
+                f'Route: {len(points)} waypoints, {self.loop.length:.0f} m, '
+                f'{self.loop.length / self.speed if self.speed else math.inf:.0f} s per lap')
 
     def rectangle_position(self, distance):
         """Convert distance around the perimeter to an x/y position."""
@@ -174,13 +191,20 @@ class MoveTarget(Node):
             self.previous_time is not None and now < self.previous_time
         ):
             self.start_time = now
+            self.previous_time = now
+            self.distance = 0.0
 
+        # Integrate the distance (instead of speed * elapsed time), so a speed
+        # change at runtime does not make the target jump along the route.
+        dt = now - self.previous_time
         self.previous_time = now
-        elapsed = max(0.0, now - self.start_time - self.delay)
+        if now - self.start_time > self.delay:
+            self.distance += self.speed * dt
+
         if self.loop is not None:
-            x, y, yaw = self.loop.pose(self.speed * elapsed)
+            x, y, yaw = self.loop.pose(self.distance)
         else:
-            (x, y), yaw = self.rectangle_position(self.speed * elapsed), 0.0
+            (x, y), yaw = self.rectangle_position(self.distance), 0.0
 
         request = SetEntityPose.Request()
         request.entity.name = self.entity

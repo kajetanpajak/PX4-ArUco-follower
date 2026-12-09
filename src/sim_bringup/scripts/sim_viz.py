@@ -24,6 +24,7 @@ from geometry_msgs.msg import Point, PoseStamped, TransformStamped
 from gz.msgs10.pose_v_pb2 import Pose_V
 from gz.transport13 import Node as GzNode
 from nav_msgs.msg import Path
+from rcl_interfaces.msg import SetParametersResult
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
@@ -152,10 +153,11 @@ class SimViz(Node):
         self.world = self.get_parameter('world').value
         self.drone = self.get_parameter('drone').value
         self.target = self.get_parameter('target').value
-        self.marker_id = self.get_parameter('marker_id').value
-        self.trail_seconds = self.get_parameter('trail_seconds').value
-        self.tan_h = math.tan(self.get_parameter('camera_hfov').value / 2)
-        self.tan_v = self.tan_h * self.get_parameter('camera_aspect').value
+        # Live (ros2 param set): marker_id, trail_seconds, camera_hfov,
+        # camera_aspect. The rest is read once at start.
+        self.load_parameters()
+        self.add_on_set_parameters_callback(self.on_set_parameters)
+        self.add_post_set_parameters_callback(lambda params: self.load_parameters())
 
         self.tf = TransformBroadcaster(self)
         self.scene_pub = self.create_publisher(MarkerArray, '/viz/scene', 10)
@@ -189,6 +191,25 @@ class SimViz(Node):
         if not self.gz.subscribe(Pose_V, topic, self.on_gz_poses):
             raise RuntimeError(f'Could not subscribe to {topic}')
         self.create_timer(1.0 / 30.0, self.publish)
+
+    def load_parameters(self):
+        self.marker_id = self.get_parameter('marker_id').value
+        self.trail_seconds = self.get_parameter('trail_seconds').value
+        self.tan_h = math.tan(self.get_parameter('camera_hfov').value / 2)
+        self.tan_v = self.tan_h * self.get_parameter('camera_aspect').value
+
+    @staticmethod
+    def on_set_parameters(params):
+        for p in params:
+            if p.name in ('world', 'world_sdf', 'drone', 'target'):
+                return SetParametersResult(
+                    successful=False, reason=f'{p.name} cannot be changed at runtime')
+            if p.name in ('trail_seconds', 'camera_aspect') and p.value <= 0:
+                return SetParametersResult(successful=False, reason=f'{p.name} must be > 0')
+            if p.name == 'camera_hfov' and not 0 < p.value < math.pi:
+                return SetParametersResult(
+                    successful=False, reason='camera_hfov must be in (0, pi)')
+        return SetParametersResult(successful=True)
 
     # -- inputs --
 

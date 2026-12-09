@@ -22,7 +22,10 @@
 #include <px4_ros2/odometry/attitude.hpp>
 #include <px4_ros2/odometry/local_position.hpp>
 #include <px4_ros2/utils/geometry.hpp>
+#include <rcl_interfaces/msg/set_parameters_result.hpp>
 #include <rclcpp/rclcpp.hpp>
+#include <string>
+#include <vector>
 
 static const std::string kModeName = "Object Follow";
 
@@ -35,15 +38,31 @@ public:
     _local_position = std::make_shared<px4_ros2::OdometryLocalPosition>(*this);
     _attitude = std::make_shared<px4_ros2::OdometryAttitude>(*this);
 
-    _search_altitude_m = node.declare_parameter("search_altitude", 10.0);
-    _approach_altitude_m = node.declare_parameter("approach_altitude", 2.5);
-    _search_yaw_rate_rad_s = node.declare_parameter("search_yaw_rate", 0.3);
-    _lost_timeout_s = node.declare_parameter("lost_timeout", 3.0);
-    _reacquire_wait_s = node.declare_parameter("reacquire_wait", 3.0);
-    _marker_id = node.declare_parameter("marker_id", 0);
-    _predict_horizon_s = node.declare_parameter("predict_horizon", 4.0);
-    _filter_alpha = node.declare_parameter("filter_alpha", 0.3);
-    _filter_beta = node.declare_parameter("filter_beta", 0.05);
+    node.declare_parameter("search_altitude", 10.0);
+    node.declare_parameter("approach_altitude", 2.5);
+    node.declare_parameter("search_yaw_rate", 0.3);
+    node.declare_parameter("lost_timeout", 3.0);
+    node.declare_parameter("reacquire_wait", 3.0);
+    node.declare_parameter("marker_id", 0);
+    node.declare_parameter("predict_horizon", 4.0);
+    node.declare_parameter("filter_alpha", 0.3);
+    node.declare_parameter("filter_beta", 0.05);
+    loadParameters();
+
+    // All parameters can be changed at runtime (ros2 param set): bad values
+    // are rejected, accepted ones take effect on the next setpoint update.
+    _validate_params_handle = node.add_on_set_parameters_callback(
+        [](const std::vector<rclcpp::Parameter> &params) {
+          return validateParameters(params);
+        });
+    _apply_params_handle = node.add_post_set_parameters_callback(
+        [this](const std::vector<rclcpp::Parameter> &params) {
+          loadParameters();
+          for (const auto &p : params) {
+            RCLCPP_INFO(_node.get_logger(), "Parameter %s = %s",
+                        p.get_name().c_str(), p.value_to_string().c_str());
+          }
+        });
 
     _detection_sub =
         node.create_subscription<aruco_opencv_msgs::msg::ArucoDetection>(
@@ -141,6 +160,51 @@ public:
   }
 
 private:
+  void loadParameters() {
+    _search_altitude_m = _node.get_parameter("search_altitude").as_double();
+    _approach_altitude_m =
+        _node.get_parameter("approach_altitude").as_double();
+    _search_yaw_rate_rad_s =
+        _node.get_parameter("search_yaw_rate").as_double();
+    _lost_timeout_s = _node.get_parameter("lost_timeout").as_double();
+    _reacquire_wait_s = _node.get_parameter("reacquire_wait").as_double();
+    _marker_id = _node.get_parameter("marker_id").as_int();
+    _predict_horizon_s = _node.get_parameter("predict_horizon").as_double();
+    _filter_alpha = _node.get_parameter("filter_alpha").as_double();
+    _filter_beta = _node.get_parameter("filter_beta").as_double();
+  }
+
+  static rcl_interfaces::msg::SetParametersResult
+  validateParameters(const std::vector<rclcpp::Parameter> &params) {
+    rcl_interfaces::msg::SetParametersResult result;
+    result.successful = true;
+    for (const auto &p : params) {
+      // Wrong types are rejected by ROS itself (declared types are fixed).
+      if (p.get_type() != rclcpp::ParameterType::PARAMETER_DOUBLE) {
+        continue;
+      }
+      const std::string &name = p.get_name();
+      const double v = p.as_double();
+      if ((name == "search_altitude" || name == "approach_altitude") &&
+          v <= 0.0) {
+        result.reason = name + " must be > 0";
+      } else if ((name == "lost_timeout" || name == "reacquire_wait" ||
+                  name == "predict_horizon") &&
+                 v < 0.0) {
+        result.reason = name + " must be >= 0";
+      } else if (name == "filter_alpha" && (v <= 0.0 || v > 1.0)) {
+        result.reason = "filter_alpha must be in (0, 1]";
+      } else if (name == "filter_beta" && (v < 0.0 || v >= 2.0)) {
+        result.reason = "filter_beta must be in [0, 2)";
+      }
+      if (!result.reason.empty()) {
+        result.successful = false;
+        break;
+      }
+    }
+    return result;
+  }
+
   void onDetection(const aruco_opencv_msgs::msg::ArucoDetection &msg) {
     for (const auto &marker : msg.markers) {
       if (marker.marker_id == _marker_id) {
@@ -217,6 +281,10 @@ private:
   std::shared_ptr<px4_ros2::OdometryAttitude> _attitude;
   rclcpp::Subscription<aruco_opencv_msgs::msg::ArucoDetection>::SharedPtr
       _detection_sub;
+  rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr
+      _validate_params_handle;
+  rclcpp::node_interfaces::PostSetParametersCallbackHandle::SharedPtr
+      _apply_params_handle;
   int64_t _marker_id;
 
   State _state{State::Search};
