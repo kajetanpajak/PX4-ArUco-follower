@@ -2,9 +2,14 @@
 
 PX4 SITL + Gazebo run separately (see README), and so does the flight mode
 (follower.launch.py), since it needs PX4 up to register.
+
+The Gazebo world is detected from the running simulation, so start PX4 first.
 """
 
 import os
+import re
+import subprocess
+import time
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
@@ -12,6 +17,29 @@ from launch.actions import DeclareLaunchArgument, ExecuteProcess, OpaqueFunction
 from launch.conditions import IfCondition
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+
+
+def detect_world(context):
+    """Set the 'world' launch configuration from the running Gazebo.
+
+    Same check PX4 uses to find a running world: its /world/<name>/clock topic.
+    """
+    deadline = time.monotonic() + 60.0
+    while True:
+        try:
+            topics = subprocess.run(['gz', 'topic', '-l'], capture_output=True, text=True,
+                                    timeout=10).stdout
+        except subprocess.TimeoutExpired:
+            topics = ''
+        match = re.search(r'^/world/([^/]+)/clock$', topics, re.MULTILINE)
+        if match:
+            context.launch_configurations['world'] = match.group(1)
+            print(f'[sim.launch.py] Gazebo world: {match.group(1)}')
+            return []
+        if time.monotonic() > deadline:
+            raise RuntimeError('No running Gazebo world found: start PX4 first')
+        print('[sim.launch.py] Waiting for Gazebo (start PX4 first)...')
+        time.sleep(2.0)
 
 
 def camera_bridge(context):
@@ -60,7 +88,8 @@ def generate_launch_description():
     'models', 'moving_target', 'model.sdf')
 
     return LaunchDescription([
-        DeclareLaunchArgument('world', default_value='default'),
+        OpaqueFunction(function=detect_world),
+
         DeclareLaunchArgument('model', default_value='x500_mono_cam_down_0'),
         DeclareLaunchArgument('start_agent', default_value='true'),
         DeclareLaunchArgument('target_model', default_value='moving_target'),
