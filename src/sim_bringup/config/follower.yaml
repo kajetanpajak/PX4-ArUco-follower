@@ -5,8 +5,17 @@ object_follower:
     # drone stays clear of them.
     approach_altitude: 9.0   # [m] following height
     search_altitude: 14.0    # [m] wider view while searching
+    # Camera footprint at 14 m is ~33 x 25 m, but the 0.5 m marker is only
+    # ~19 px wide there, so count on detecting it near the image centre only.
+    search_spacing: 12.0     # [m] distance between parallel legs of the search spiral
+    search_max_radius: 30.0  # [m] spiral starts over beyond this
     lost_timeout: 1.0        # [s] no detection this long = lost
     reacquire_wait: 3.0      # [s] wait at the last known position before searching
     predict_horizon: 4.0     # [s] how long to extrapolate a lost marker's track
     filter_alpha: 0.3        # position gain of the alpha-beta filter (0..1)
     filter_beta: 0.05        # velocity gain of the alpha-beta filter
+    max_target_speed: 5.0    # [m/s] cap on the estimated marker speed
+    outlier_distance: 3.0    # [m] detections farther than this from the track are ignored
+    track_radius: 2.0        # [m] closer than this: velocity-feedforward tracking; goto again beyond 2x
+    track_gain: 1.0          # [1/s] P gain on position error while tracking
+    no_backtrack: true       # never fly against the marker's direction of travel
