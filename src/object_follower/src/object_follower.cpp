@@ -30,6 +30,29 @@
 // Search: an expanding square spiral at search altitude around the last
 // estimated marker position, first leg along the marker's last direction of
 // travel. Restarts from the centre once it exceeds search_max_radius.
+//
+// Landing needs clearance: the land parameter, off by default, so the drone
+// only follows. `ros2 param set /object_follower land true` clears it to
+// land; set back to false it aborts a descent. Clearance is used up by a
+// touchdown (land is reset to false), so the next flight only follows again.
+// Once cleared and the drone has tracked the marker within
+// land_start_radius for land_settle_time, it descends onto the marker's
+// platform while still tracking it (velocity feedforward + land_track_gain *
+// position error, no no_backtrack: it must be able to correct backwards).
+// Height above the platform comes from the marker's pose (its z), not from
+// the drone's altitude, so the platform's height does not matter. Descent at
+// descent_speed, below land_slow_height at land_speed.
+//  - Abort: above land_blind_height, losing the marker for land_lost_timeout
+//    or drifting more than land_abort_radius from it stops the descent: the
+//    drone brakes and climbs straight up to approach altitude, then follows
+//    again (and retries once settled). Losing the marker while low means
+//    something is between the drone and the marker, so up is the safe way.
+//  - Below land_blind_height the marker may no longer fit in the image: the
+//    last part is flown on the filter's prediction.
+//  - Touchdown: low above the platform and no longer descending although
+//    commanded to. PX4's own land detector would not see a landing on a
+//    platform moving faster than LNDMC_XY_VEL_MAX, so with land_disarm the
+//    mode disarms (forced) itself and the drone rides on the platform.
 
 #include <Eigen/Core>
 #include <algorithm>
@@ -44,6 +67,8 @@
 #include <px4_ros2/odometry/attitude.hpp>
 #include <px4_ros2/odometry/local_position.hpp>
 #include <px4_ros2/utils/geometry.hpp>
+#include <px4_ros2/utils/message_version.hpp>
+#include <px4_msgs/msg/vehicle_command.hpp>
 #include <rcl_interfaces/msg/set_parameters_result.hpp>
 #include <rclcpp/rclcpp.hpp>
 #include <string>
@@ -61,6 +86,11 @@ public:
         std::make_shared<px4_ros2::TrajectorySetpointType>(*this);
     _local_position = std::make_shared<px4_ros2::OdometryLocalPosition>(*this);
     _attitude = std::make_shared<px4_ros2::OdometryAttitude>(*this);
+    // Same topic as px4_ros2's own commands (e.g. its VTOL transitions).
+    _vehicle_command_pub = node.create_publisher<px4_msgs::msg::VehicleCommand>(
+        topicNamespacePrefix() + "fmu/in/vehicle_command" +
+            px4_ros2::getMessageNameVersion<px4_msgs::msg::VehicleCommand>(),
+        1);
 
     node.declare_parameter("search_altitude", 10.0);
     node.declare_parameter("approach_altitude", 2.5);
@@ -77,6 +107,17 @@ public:
     node.declare_parameter("track_radius", 2.0);
     node.declare_parameter("track_gain", 1.0);
     node.declare_parameter("no_backtrack", true);
+    node.declare_parameter("land", false);
+    node.declare_parameter("land_start_radius", 0.5);
+    node.declare_parameter("land_settle_time", 2.0);
+    node.declare_parameter("descent_speed", 1.5);
+    node.declare_parameter("land_speed", 0.5);
+    node.declare_parameter("land_slow_height", 2.0);
+    node.declare_parameter("land_track_gain", 1.5);
+    node.declare_parameter("land_abort_radius", 1.0);
+    node.declare_parameter("land_lost_timeout", 0.3);
+    node.declare_parameter("land_blind_height", 0.5);
+    node.declare_parameter("land_disarm", true);
     loadParameters();
 
 
@@ -89,6 +130,7 @@ public:
     _apply_params_handle = node.add_post_set_parameters_callback(
         [this](const std::vector<rclcpp::Parameter> &params) {
           const int64_t old_marker_id = _marker_id;
+          const bool old_land = _land;
           loadParameters();
           for (const auto &p : params) {
             RCLCPP_INFO(_node.get_logger(), "Parameter %s = %s",
@@ -96,6 +138,12 @@ public:
           }
           if (_marker_id != old_marker_id) {
             onMarkerIdChanged();
+          }
+          if (_land != old_land) {
+            RCLCPP_INFO(_node.get_logger(),
+                        _land ? "Landing cleared: landing once settled over "
+                                "the marker"
+                              : "Landing clearance withdrawn: following only");
           }
         });
 
@@ -159,7 +207,21 @@ public:
                     "(velocity %.2f, %.2f m/s)",
                     _marker_vel_ne.x(), _marker_vel_ne.y());
         _arrived = false;
+        _settled_since.reset();
         _state = State::Reacquire;
+      } else if (_land && !settledOverMarker()) {
+        RCLCPP_INFO_THROTTLE(
+            _node.get_logger(), *_node.get_clock(), 3000,
+            "Cleared to land, waiting to be over the marker: %.1f m from it "
+            "(need < %.1f m for %.1f s)%s",
+            (predictedMarker() - _local_position->positionNed().head<2>()).norm(),
+            _land_start_radius_m, _land_settle_time_s,
+            _tracking ? "" : ", not tracking yet");
+      } else if (_land) {
+        RCLCPP_INFO(_node.get_logger(), "Settled over the marker, descending "
+                    "(%.1f m above it)", heightAboveMarker());
+        _contact_since.reset();
+        _state = State::Descend;
       }
     } break;
 
@@ -198,6 +260,81 @@ public:
                               : _local_position->heading());
       }
     } break;
+
+    case State::Descend: {
+      const Eigen::Vector3f position = _local_position->positionNed();
+      const Eigen::Vector2f marker = predictedMarker();
+      const float error = (marker - position.head<2>()).norm();
+      const float height = heightAboveMarker();
+      const double since_seen_s = (_node.now() - _last_marker_time).seconds();
+
+      if (!_land) {
+        abortLanding("landing switched off");
+        break;
+      }
+      if (height > _land_blind_height_m) {
+        if (since_seen_s > _land_lost_timeout_s) {
+          abortLanding("marker lost");
+          break;
+        }
+        if (error > _land_abort_radius_m) {
+          abortLanding("too far from the marker");
+          break;
+        }
+      }
+
+      // Touchdown: commanded down, but not going down any more.
+      if (height < kTouchdownHeightM &&
+          std::abs(_local_position->velocityNed().z()) < kTouchdownSpeedMS) {
+        if (!_contact_since) {
+          _contact_since = _node.now();
+        } else if ((_node.now() - *_contact_since).seconds() > kTouchdownTimeS) {
+          touchdown(marker - position.head<2>());
+          break;
+        }
+      } else {
+        _contact_since.reset();
+      }
+
+      // Same tracking law as in flyOverMarker, but without no_backtrack and
+      // with its own gain: the drone has to end up on the marker.
+      const Eigen::Vector2f velocity =
+          predictedVelocity() + _land_track_gain * (marker - position.head<2>());
+      const float descent = height > _land_slow_height_m ? _descent_speed_m_s
+                                                         : _land_speed_m_s;
+      _trajectory_setpoint->update(px4_ros2::TrajectorySetpoint{}
+                                       .withHorizontalVelocity(velocity)
+                                       .withVelocityZ(descent)
+                                       .withYaw(_tracking_heading_rad));
+    } break;
+
+    case State::Abort: {
+      // Brake and climb straight up (goto smoother), then follow again.
+      _goto_setpoint->update(
+          {_abort_position_ne.x(), _abort_position_ne.y(), -_approach_altitude_m},
+          _tracking_heading_rad);
+      if (std::abs(_local_position->positionNed().z() + _approach_altitude_m) <
+          kTrackMaxVerticalErrorM) {
+        if (marker_fresh) {
+          RCLCPP_INFO(_node.get_logger(), "Back at approach altitude, following");
+          _state = State::Approach;
+        } else {
+          RCLCPP_INFO(_node.get_logger(),
+                      "Back at approach altitude, marker not in view");
+          _arrived = false;
+          _state = State::Reacquire;
+        }
+      }
+    } break;
+
+    case State::Landed: {
+      // Until the disarm takes effect (or for good, without land_disarm):
+      // move with the platform and keep pressing down onto it.
+      _trajectory_setpoint->update(px4_ros2::TrajectorySetpoint{}
+                                       .withHorizontalVelocity(predictedVelocity())
+                                       .withVelocityZ(_land_speed_m_s)
+                                       .withYaw(_tracking_heading_rad));
+    } break;
     }
   }
 
@@ -208,6 +345,67 @@ private:
     _search_corner = 0;
     _tracking = false;
     _state = State::Search;
+  }
+
+  // True once the drone has been tracking the marker, within
+  // land_start_radius of it, for land_settle_time.
+  bool settledOverMarker() {
+    const float error =
+        (predictedMarker() - _local_position->positionNed().head<2>()).norm();
+    if (!_tracking || error > _land_start_radius_m) {
+      _settled_since.reset();
+      return false;
+    }
+    if (!_settled_since) {
+      _settled_since = _node.now();
+    }
+    return (_node.now() - *_settled_since).seconds() >= _land_settle_time_s;
+  }
+
+  // Height of the drone (body origin) above the marker, from the marker's
+  // last estimated depth: what the descent is about, whatever the platform's
+  // own height.
+  float heightAboveMarker() const {
+    return _marker_down_ned - _local_position->positionNed().z();
+  }
+
+  void abortLanding(const char *reason) {
+    RCLCPP_WARN(_node.get_logger(),
+                "Landing aborted (%s) %.1f m above the marker, climbing back",
+                reason, heightAboveMarker());
+    _abort_position_ne = _local_position->positionNed().head<2>();
+    _tracking = false;  // re-enter tracking from goto once back up
+    _settled_since.reset();
+    _state = State::Abort;
+  }
+
+  void touchdown(const Eigen::Vector2f &offset_ne) {
+    const float offset = offset_ne.norm();
+    if (offset > kPlatformHalfSizeM) {
+      RCLCPP_WARN(_node.get_logger(),
+                  "Touchdown %.2f m from the marker: probably beside the "
+                  "platform", offset);
+    } else {
+      RCLCPP_INFO(_node.get_logger(), "Touchdown, %.2f m from the marker",
+                  offset);
+    }
+    if (_land_disarm) {
+      // Forced (param2 = 21196): PX4 refuses a normal disarm while its land
+      // detector thinks the drone is flying, which it does on a platform
+      // moving faster than LNDMC_XY_VEL_MAX.
+      px4_msgs::msg::VehicleCommand cmd{};
+      cmd.command = px4_msgs::msg::VehicleCommand::VEHICLE_CMD_COMPONENT_ARM_DISARM;
+      cmd.param1 = 0.f;
+      cmd.param2 = 21196.f;
+      cmd.target_system = 0;
+      cmd.target_component = 1;
+      cmd.from_external = true;
+      _vehicle_command_pub->publish(cmd);
+      RCLCPP_INFO(_node.get_logger(), "Disarming");
+    }
+    _state = State::Landed;
+    // Clearance used up: the next flight follows until cleared again.
+    _node.set_parameter(rclcpp::Parameter("land", false));
   }
 
   // Corner `index` of the expanding square spiral, relative to its centre,
@@ -341,6 +539,17 @@ private:
     _track_radius_m = _node.get_parameter("track_radius").as_double();
     _track_gain = _node.get_parameter("track_gain").as_double();
     _no_backtrack = _node.get_parameter("no_backtrack").as_bool();
+    _land = _node.get_parameter("land").as_bool();
+    _land_start_radius_m = _node.get_parameter("land_start_radius").as_double();
+    _land_settle_time_s = _node.get_parameter("land_settle_time").as_double();
+    _descent_speed_m_s = _node.get_parameter("descent_speed").as_double();
+    _land_speed_m_s = _node.get_parameter("land_speed").as_double();
+    _land_slow_height_m = _node.get_parameter("land_slow_height").as_double();
+    _land_track_gain = _node.get_parameter("land_track_gain").as_double();
+    _land_abort_radius_m = _node.get_parameter("land_abort_radius").as_double();
+    _land_lost_timeout_s = _node.get_parameter("land_lost_timeout").as_double();
+    _land_blind_height_m = _node.get_parameter("land_blind_height").as_double();
+    _land_disarm = _node.get_parameter("land_disarm").as_bool();
   }
 
   static rcl_interfaces::msg::SetParametersResult
@@ -357,11 +566,16 @@ private:
       if ((name == "search_altitude" || name == "approach_altitude" ||
            name == "max_target_speed" || name == "outlier_distance" ||
            name == "track_radius" || name == "track_gain" ||
-           name == "search_spacing" || name == "search_max_radius") &&
+           name == "search_spacing" || name == "search_max_radius" ||
+           name == "land_start_radius" || name == "descent_speed" ||
+           name == "land_speed" || name == "land_track_gain" ||
+           name == "land_abort_radius") &&
           v <= 0.0) {
         result.reason = name + " must be > 0";
       } else if ((name == "lost_timeout" || name == "reacquire_wait" ||
-                  name == "predict_horizon") &&
+                  name == "predict_horizon" || name == "land_settle_time" ||
+                  name == "land_slow_height" || name == "land_lost_timeout" ||
+                  name == "land_blind_height") &&
                  v < 0.0) {
         result.reason = name + " must be >= 0";
       } else if (name == "filter_alpha" && (v <= 0.0 || v > 1.0)) {
@@ -405,20 +619,23 @@ private:
 
     const Eigen::Vector3f marker_ned =
         _local_position->positionNed() + offset_ned;
-    updateFilter(marker_ned.head<2>(), stamp);
+    updateFilter(marker_ned, stamp);
   }
 
   // Alpha-beta filter: predict with constant velocity, then pull position
   // and velocity towards the measurement. Bigger alpha/beta = trusts
   // detections more (faster reaction, noisier velocity).
-  void updateFilter(const Eigen::Vector2f &measured_ne,
+  // The marker's depth (NED z) is only smoothed: it barely changes.
+  void updateFilter(const Eigen::Vector3f &measured_ned,
                     const rclcpp::Time &stamp) {
+    const Eigen::Vector2f measured_ne = measured_ned.head<2>();
+    const float measured_down = measured_ned.z();
     // Fresh start when there is no usable history: first detection, or found
     // again while searching (old velocity says nothing anymore).
     const rclcpp::Time arrival = _node.now();
 
     if (!_has_marker || _state == State::Search) {
-      resetFilter(measured_ne, stamp, arrival);
+      resetFilter(measured_ne, measured_down, stamp, arrival);
       _marker_vel_ne.setZero();
       return;
     }
@@ -429,7 +646,7 @@ private:
     // it is still the best guess of how the marker moves. (Arrival time, as
     // for marker_fresh: same clock, so "lost" means the same thing.)
     if ((arrival - _last_marker_time).seconds() > _lost_timeout_s) {
-      resetFilter(measured_ne, stamp, arrival);
+      resetFilter(measured_ne, measured_down, stamp, arrival);
       return;
     }
 
@@ -454,7 +671,7 @@ private:
       RCLCPP_WARN(_node.get_logger(),
                   "%d detections in a row far from the track, restarting it",
                   kOutliersToReset);
-      resetFilter(measured_ne, stamp, arrival);
+      resetFilter(measured_ne, measured_down, stamp, arrival);
       _marker_vel_ne.setZero();
       return;
     }
@@ -462,6 +679,7 @@ private:
 
     _marker_ne = predicted + _filter_alpha * residual;
     _marker_vel_ne += (_filter_beta / dt) * residual;
+    _marker_down_ned += kDepthFilterAlpha * (measured_down - _marker_down_ned);
 
     // A noisy velocity, extrapolated over predict_horizon, could send the
     // drone far off: cap it at what the target can plausibly do.
@@ -475,9 +693,10 @@ private:
   }
 
   // Position from a single measurement; velocity is left to the caller.
-  void resetFilter(const Eigen::Vector2f &measured_ne,
+  void resetFilter(const Eigen::Vector2f &measured_ne, float measured_down,
                    const rclcpp::Time &stamp, const rclcpp::Time &arrival) {
     _marker_ne = measured_ne;
+    _marker_down_ned = measured_down;
     _last_stamp = stamp;
     _last_marker_time = arrival;
     _has_marker = true;
@@ -501,7 +720,7 @@ private:
                                         : Eigen::Vector2f::Zero();
   }
 
-  enum class State { Search, Approach, Reacquire };
+  enum class State { Search, Approach, Reacquire, Descend, Abort, Landed };
 
   static constexpr float kArrivedRadiusM = 1.0f;
   // Tracking (trajectory setpoint) starts only once the descent to approach
@@ -514,12 +733,25 @@ private:
   static constexpr float kMinDirectionSpeedMS = 0.5f;
   // Consecutive outliers after which the track is restarted.
   static constexpr int kOutliersToReset = 5;
+  // Smoothing of the marker's depth (per detection).
+  static constexpr float kDepthFilterAlpha = 0.2f;
+  // Touchdown: body origin closer than this above the marker (x500 resting
+  // on its skids: ~0.23 m), vertical speed below kTouchdownSpeedMS for
+  // kTouchdownTimeS while commanded down.
+  static constexpr float kTouchdownHeightM = 0.4f;
+  static constexpr float kTouchdownSpeedMS = 0.15f;
+  static constexpr double kTouchdownTimeS = 0.3;
+  // Half the platform's width (models/moving_target/model.sdf): a touchdown
+  // further from the marker than this missed the platform.
+  static constexpr float kPlatformHalfSizeM = 0.75f;
 
   rclcpp::Node &_node;
   std::shared_ptr<px4_ros2::MulticopterGotoSetpointType> _goto_setpoint;
   std::shared_ptr<px4_ros2::TrajectorySetpointType> _trajectory_setpoint;
   std::shared_ptr<px4_ros2::OdometryLocalPosition> _local_position;
   std::shared_ptr<px4_ros2::OdometryAttitude> _attitude;
+  rclcpp::Publisher<px4_msgs::msg::VehicleCommand>::SharedPtr
+      _vehicle_command_pub;
   rclcpp::Subscription<aruco_opencv_msgs::msg::ArucoDetection>::SharedPtr
       _detection_sub;
   rclcpp::node_interfaces::OnSetParametersCallbackHandle::SharedPtr
@@ -541,12 +773,18 @@ private:
   // Filter state, horizontal NED (north, east).
   Eigen::Vector2f _marker_ne{Eigen::Vector2f::Zero()};
   Eigen::Vector2f _marker_vel_ne{Eigen::Vector2f::Zero()};
+  float _marker_down_ned{0.f};  // marker depth (NED z), smoothed
   rclcpp::Time _last_marker_time;
   bool _has_marker{false};
   int _outlier_count{0};
 
   bool _arrived{false};
   rclcpp::Time _arrived_time;
+
+  // Landing.
+  std::optional<rclcpp::Time> _settled_since;  // within land_start_radius
+  std::optional<rclcpp::Time> _contact_since;  // touchdown conditions met
+  Eigen::Vector2f _abort_position_ne{Eigen::Vector2f::Zero()};
 
   rclcpp::Time _last_stamp;
 
@@ -564,6 +802,17 @@ private:
   float _track_radius_m;
   float _track_gain;
   bool _no_backtrack;
+  bool _land;
+  float _land_start_radius_m;
+  double _land_settle_time_s;
+  float _descent_speed_m_s;
+  float _land_speed_m_s;
+  float _land_slow_height_m;
+  float _land_track_gain;
+  float _land_abort_radius_m;
+  double _land_lost_timeout_s;
+  float _land_blind_height_m;
+  bool _land_disarm;
 };
 
 int main(int argc, char *argv[]) {

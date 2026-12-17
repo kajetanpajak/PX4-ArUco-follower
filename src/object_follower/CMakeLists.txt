@@ -18,6 +18,7 @@ find_package(rclcpp REQUIRED)
 find_package(geometry_msgs REQUIRED)
 find_package(aruco_opencv_msgs REQUIRED)
 find_package(px4_ros2_cpp REQUIRED)
+find_package(px4_msgs REQUIRED)
 
 add_executable(object_follower src/object_follower.cpp)
 target_link_libraries(object_follower PUBLIC
@@ -25,7 +26,8 @@ target_link_libraries(object_follower PUBLIC
   px4_ros2_cpp::px4_ros2_cpp
   rclcpp::rclcpp
   ${geometry_msgs_TARGETS}
-  ${aruco_opencv_msgs_TARGETS})
+  ${aruco_opencv_msgs_TARGETS}
+  ${px4_msgs_TARGETS})
 
 install(TARGETS object_follower DESTINATION lib/${PROJECT_NAME})
 

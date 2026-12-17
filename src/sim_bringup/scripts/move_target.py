@@ -107,9 +107,11 @@ class MoveTarget(Node):
         assert world is not None, 'Parameter "world" is not set'
         self.world: str = world
 
+        # waypoints via get_parameter_or: unset in worlds without a route
+        # (get_parameter raises for an uninitialized parameter).
         error = self.check_parameters(self.get_parameters(
-            ['length', 'width', 'speed', 'waypoints', 'max_acceleration', 'position_gain',
-             'max_correction', 'snap_distance']))
+            ['length', 'width', 'speed', 'max_acceleration', 'position_gain',
+             'max_correction', 'snap_distance']) + [self.get_parameter_or('waypoints')])
         if error:
             raise ValueError(error)
         self.load_parameters()
@@ -176,7 +178,7 @@ class MoveTarget(Node):
         self.max_correction: float = self.get_parameter('max_correction').value
         self.snap_distance: float = self.get_parameter('snap_distance').value
 
-        waypoints = self.get_parameter('waypoints').value
+        waypoints = self.get_parameter_or('waypoints').value
         self.loop: SmoothLoop | None = None
         if waypoints is not None and len(waypoints):
             points = list(zip(waypoints[0::2], waypoints[1::2]))

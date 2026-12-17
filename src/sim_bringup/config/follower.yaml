@@ -16,6 +16,23 @@ object_follower:
     filter_beta: 0.05        # velocity gain of the alpha-beta filter
     max_target_speed: 5.0    # [m/s] cap on the estimated marker speed
     outlier_distance: 3.0    # [m] detections farther than this from the track are ignored
-    track_radius: 2.0        # [m] closer than this: velocity-feedforward tracking; goto again beyond 2x
+    track_radius: 6.0        # [m] closer than this: velocity-feedforward tracking; goto again beyond 2x
     track_gain: 1.0          # [1/s] P gain on position error while tracking
     no_backtrack: true       # never fly against the marker's direction of travel
+    # Landing on the target's platform (see the header of object_follower.cpp).
+    # Needs clearance: the drone only follows until
+    #   ros2 param set /object_follower land true
+    # (false again aborts a descent). Reset to false after each touchdown.
+    land: false
+    land_start_radius: 0.5   # [m] tracking error to start the descent below...
+    land_settle_time: 2.0    # [s] ...for this long
+    descent_speed: 1.5       # [m/s] down to land_slow_height (PX4: MPC_Z_VEL_MAX_DN)
+    land_speed: 0.5          # [m/s] below it, until touchdown
+    land_slow_height: 2.0    # [m] above the marker
+    land_track_gain: 1.5     # [1/s] P gain on position error while descending
+    land_abort_radius: 1.0   # [m] further from the marker than this: abort
+    land_lost_timeout: 0.3   # [s] marker not seen this long while descending: abort
+    # [m] below this above the marker, no aborts: the 0.5 m marker stops
+    # fitting in the image around 0.35 m (camera ~0.1 m above the body origin).
+    land_blind_height: 0.5
+    land_disarm: true        # forced disarm on touchdown, the drone rides along

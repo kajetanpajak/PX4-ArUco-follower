@@ -38,6 +38,12 @@ Then in the PX4 shell (terminal 1): `commander takeoff`, wait for it to climb, t
 
 The marker to follow is set in `src/sim_bringup/config/aruco.yaml`.
 
+The drone only follows until it is cleared to land:
+`ros2 param set /object_follower land true`. Then it lands on the target's platform once it
+tracks it steadily, disarms and rides along. Setting it back to `false` aborts a descent; the
+clearance is reset after each touchdown. The drone only sees downwards, so it cannot see
+obstacles: in `town` a descent can run into the viaduct when the target drives under it.
+
 ## Worlds
 
 PX4 starts Gazebo with `$PX4_GZ_WORLDS/<PX4_GZ_WORLD>.sdf`. To start specific world set PX$_GZ_WORLD to it name of the file. `sim.launch.py` finds out which world is
