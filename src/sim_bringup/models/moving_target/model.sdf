@@ -2,27 +2,51 @@
 <sdf version="1.9">
   <model name="moving_target">
 
-    <!-- Physics will not move this model.
-         The motion node will explicitly update its pose. -->
-    <static>true</static>
+    <!-- A physical body driven by velocity commands (VelocityControl below,
+         from move_target.py), so something standing on it is carried along.
+         No gravity and the commanded velocity includes z: it rides at a fixed
+         height and does not need to touch the ground. -->
+    <static>false</static>
 
     <link name="platform">
+      <gravity>false</gravity>
 
-      <!-- Cuboid centered 0.15 m above the model origin. -->
-      <collision name="platform_collision">
+      <!-- Heavy compared to the drone (~2 kg): landing does not push it. -->
+      <inertial>
         <pose>0 0 0.15 0 0 0</pose>
+        <mass>100</mass>
+        <inertia>
+          <ixx>19.5</ixx>
+          <iyy>19.5</iyy>
+          <izz>37.5</izz>
+        </inertia>
+      </inertial>
+
+      <!-- Top at 0.3 m like the visual; bottom 2 cm above the model origin so
+           it never rubs on a ground plane at z = 0.
+           collide_bitmask: collides only with what shares bit 0. Everything
+           in the town world has 0xfffe (worlds/generate_town.py), so the
+           target passes through pillars, trees and the ground there, while
+           the drone (default mask) still lands on it. -->
+      <collision name="platform_collision">
+        <pose>0 0 0.16 0 0 0</pose>
         <geometry>
           <box>
-            <size>0.7 0.7 0.3</size>
+            <size>1.5 1.5 0.28</size>
           </box>
         </geometry>
+        <surface>
+          <contact>
+            <collide_bitmask>0x01</collide_bitmask>
+          </contact>
+        </surface>
       </collision>
 
       <visual name="platform_visual">
         <pose>0 0 0.15 0 0 0</pose>
         <geometry>
           <box>
-            <size>0.7 0.7 0.3</size>
+            <size>1.5 1.5 0.3</size>
           </box>
         </geometry>
         <material>
@@ -34,10 +58,10 @@
 
       <!-- Red front face: shows the direction of travel (+x). -->
       <visual name="front_visual">
-        <pose>0.352 0 0.15 0 0 0</pose>
+        <pose>0.751 0 0.15 0 0 0</pose>
         <geometry>
           <box>
-            <size>0.002 0.7 0.3</size>
+            <size>0.002 1.5 0.3</size>
           </box>
         </geometry>
         <material>
@@ -47,8 +71,8 @@
         </material>
       </visual>
 
-      <!-- 0.5 m marker (marker_size in config/aruco.yaml), with a 0.1 m white
-           border around it from the platform top.
+      <!-- 0.5 m marker (marker_size in config/aruco.yaml) in the middle of
+           the white platform top, which is its border.
            Marker sits 1 mm above the top to avoid overlapping surfaces.
            The plane faces upward toward the drone's downward camera. -->
       <visual name="aruco_visual">
@@ -74,5 +98,17 @@
       </visual>
 
     </link>
+
+    <!-- Subscribes /model/<name>/cmd_vel (gz.msgs.Twist, body frame). -->
+    <plugin filename="gz-sim-velocity-control-system"
+            name="gz::sim::systems::VelocityControl">
+    </plugin>
+
+    <!-- Publishes /model/<name>/odometry: world pose, body-frame velocity. -->
+    <plugin filename="gz-sim-odometry-publisher-system"
+            name="gz::sim::systems::OdometryPublisher">
+      <dimensions>3</dimensions>
+      <odom_publish_frequency>60</odom_publish_frequency>
+    </plugin>
   </model>
 </sdf>

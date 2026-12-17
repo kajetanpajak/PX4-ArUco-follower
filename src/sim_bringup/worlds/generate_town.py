@@ -56,6 +56,14 @@ Z_MARKING = 0.08    # lane lines on the asphalt
 Z_SIDEWALK = 0.12   # sidewalks: a curb above the road
 
 
+# Collision mask of everything in the town: all bits but bit 0, which the
+# moving target uses (models/moving_target/model.sdf). Two collisions only
+# touch if their masks share a bit, so the target passes through the town
+# (it follows its route, not physics) while the drone, with the default mask,
+# collides with both.
+SURFACE = '<surface><contact><collide_bitmask>0xfffe</collide_bitmask></contact></surface>'
+
+
 def material(color):
     r, g, b = color
     return (f'<material><ambient>{r} {g} {b} 1</ambient>'
@@ -91,7 +99,7 @@ class Model:
             self.parts.append(
                 f'<visual name="v{n}">{pose}{cast}<geometry>{g}</geometry>{material(color)}</visual>')
         if collide:
-            self.parts.append(f'<collision name="c{n}">{pose}<geometry>{g}</geometry></collision>')
+            self.parts.append(f'<collision name="c{n}">{pose}<geometry>{g}</geometry>{SURFACE}</collision>')
 
     def box(self, x0, x1, y0, y1, z0, z1, color, **kw):
         """Axis-aligned box from its extents."""
@@ -383,6 +391,7 @@ HEADER = """<?xml version="1.0" encoding="UTF-8"?>
       <link name="link">
         <collision name="collision">
           <geometry><plane><normal>0 0 1</normal><size>400 400</size></plane></geometry>
+          {surface}
         </collision>
         <visual name="visual">
           <geometry><plane><normal>0 0 1</normal><size>400 400</size></plane></geometry>
@@ -400,7 +409,7 @@ FOOTER = """  </world>
 def main():
     models = [streets(), plaza_and_helipad(), park(), viaduct(), gate_building(),
               gas_station(), trees()] + buildings()
-    text = HEADER.replace('{ground_material}', material(GRASS))
+    text = HEADER.replace('{ground_material}', material(GRASS)).replace('{surface}', SURFACE)
     text += ''.join(m.sdf() for m in models) + FOOTER
     if len(sys.argv) != 2:
         sys.exit(f'usage: {sys.argv[0]} OUTPUT.sdf')

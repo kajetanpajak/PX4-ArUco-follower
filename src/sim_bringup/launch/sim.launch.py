@@ -64,20 +64,31 @@ def camera_bridge(context):
         output='screen',
     )]
 
-def target_position_bridge(context):
+def target_bridge(context):
+    """Clock, plus what move_target.py drives the target with."""
     world = LaunchConfiguration('world').perform(context)
-    
+    target = LaunchConfiguration('target_model').perform(context)
+
     pose_srv = f'/world/{world}/set_pose'
     clock = f'/world/{world}/clock'
+    # Topics of the target's VelocityControl and OdometryPublisher plugins.
+    cmd_vel = f'/model/{target}/cmd_vel'
+    odometry = f'/model/{target}/odometry'
     return [Node(
         package='ros_gz_bridge',
         executable='parameter_bridge',
-        name='target_position_bridge',
+        name='target_bridge',
         arguments=[
             f'{pose_srv}@ros_gz_interfaces/srv/SetEntityPose',
             f'{clock}@rosgraph_msgs/msg/Clock[gz.msgs.Clock',
+            f'{cmd_vel}@geometry_msgs/msg/Twist]gz.msgs.Twist',
+            f'{odometry}@nav_msgs/msg/Odometry[gz.msgs.Odometry',
         ],
-        remappings=[(clock, '/clock'),],
+        remappings=[
+            (clock, '/clock'),
+            (cmd_vel, '/target/cmd_vel'),
+            (odometry, '/target/odometry'),
+        ],
         output='screen',
     )]
 
@@ -95,6 +106,10 @@ def move_target(context):
         'start_y': 0.0,
         'z': 0.0,
         'start_delay': 5.0,
+        'max_acceleration': 1.0,
+        'position_gain': 2.0,
+        'max_correction': 1.0,
+        'snap_distance': 3.0,
     }
     # Per-world settings (the target's route), on top of the defaults.
     world_config = os.path.join(
@@ -198,7 +213,7 @@ def generate_launch_description():
             output='screen',
         ),
 
-        OpaqueFunction(function=target_position_bridge),
+        OpaqueFunction(function=target_bridge),
 
         OpaqueFunction(function=move_target),
 

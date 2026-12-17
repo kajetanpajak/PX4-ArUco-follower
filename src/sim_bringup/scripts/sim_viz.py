@@ -353,12 +353,12 @@ class SimViz(Node):
 
     def target_markers(self, stamp):
         body = self.marker(stamp, 'target', 0, Marker.CUBE, 'target')
-        body.pose.position.z = 0.15
-        body.scale.x, body.scale.y, body.scale.z = 0.7, 0.7, 0.3
+        body.pose.position.z = 0.15   # models/moving_target/model.sdf
+        body.scale.x, body.scale.y, body.scale.z = 1.5, 1.5, 0.3
         body.color = color(1.0, 0.25, 0.2)
         arrow = self.marker(stamp, 'target', 1, Marker.ARROW, 'target')
         arrow.pose.position.z = 0.35
-        arrow.scale.x, arrow.scale.y, arrow.scale.z = 1.2, 0.15, 0.15
+        arrow.scale.x, arrow.scale.y, arrow.scale.z = 1.6, 0.15, 0.15
         arrow.color = color(1.0, 0.8, 0.2)
         label = self.marker(stamp, 'target', 2, Marker.TEXT_VIEW_FACING, 'target')
         label.pose.position.z = 1.2

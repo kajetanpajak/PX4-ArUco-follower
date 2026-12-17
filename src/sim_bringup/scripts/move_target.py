@@ -1,21 +1,35 @@
 #!/usr/bin/env python3
-"""Move the target model around in Gazebo.
+"""Drive the target model around its route in Gazebo.
 
 Two kinds of route:
   - waypoints (per world, see config/worlds/<world>.yaml): a smooth closed
     curve through the points, the target turned along its direction of travel;
   - otherwise a rectangle given by start_x/start_y/length/width.
 
+The target is a physical body (models/moving_target/model.sdf), driven by
+velocity commands, so whatever stands on it (a landed drone) rides along. A
+reference point moves along the route at `speed`; the command is the
+reference's velocity plus a correction proportional to the target's distance
+from it (closed loop: target/odometry in, target/cmd_vel out). Only at the
+start, after a simulation reset or when the target is more than
+snap_distance off (e.g. a new route) is it teleported onto the reference.
+
 All parameters except world can be changed at runtime (ros2 param set).
 """
 
 import bisect
 import math
+import signal
+import time
 
 import rclpy
 from rclpy.node import Node
+from geometry_msgs.msg import Twist
+from nav_msgs.msg import Odometry
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.parameter import Parameter
+from rclpy.signals import SignalHandlerOptions
+from rclpy.time import Time
 from ros_gz_interfaces.msg import Entity
 from ros_gz_interfaces.srv import SetEntityPose
 
@@ -82,6 +96,10 @@ class MoveTarget(Node):
         self.declare_parameter('start_y', 0.0)
         self.declare_parameter('z', 0.0)
         self.declare_parameter('start_delay', 5.0)
+        self.declare_parameter('max_acceleration', 1.0)  # [m/s^2] towards a new speed
+        self.declare_parameter('position_gain', 2.0)    # [1/s] correction per m off
+        self.declare_parameter('max_correction', 1.0)   # [m/s] cap on the correction
+        self.declare_parameter('snap_distance', 3.0)    # [m] teleport when further off
         # Flat list x0, y0, x1, y1, ...: if set, used instead of the rectangle.
         self.declare_parameter('waypoints', Parameter.Type.DOUBLE_ARRAY)
 
@@ -90,7 +108,8 @@ class MoveTarget(Node):
         self.world: str = world
 
         error = self.check_parameters(self.get_parameters(
-            ['length', 'width', 'speed', 'waypoints']))
+            ['length', 'width', 'speed', 'waypoints', 'max_acceleration', 'position_gain',
+             'max_correction', 'snap_distance']))
         if error:
             raise ValueError(error)
         self.load_parameters()
@@ -102,10 +121,16 @@ class MoveTarget(Node):
             f'/world/{self.world}/set_pose',
         )
 
+        self.cmd_pub = self.create_publisher(Twist, 'target/cmd_vel', 10)
+        self.create_subscription(Odometry, 'target/odometry', self.on_odometry, 10)
+        self.odometry = None       # latest target/odometry message
+
         self.start_time = None
         self.previous_time = None
-        self.distance = 0.0        # along the route, integrated from speed
-        self.pending = None
+        self.distance = 0.0        # of the reference, along the route
+        self.current_speed = 0.0   # of the reference: ramps to speed
+        self.pending = None        # teleport request in flight
+        self.snapped_at = None     # time of the last teleport [s]
 
         # Uses simulation time when use_sim_time:=true.
         self.timer = self.create_timer(1.0 / 60.0, self.update)
@@ -120,6 +145,9 @@ class MoveTarget(Node):
                 return f'{p.name} must be > 0'
             if p.name == 'speed' and p.value < 0:
                 return 'speed must be >= 0'
+            if p.name in ('max_acceleration', 'position_gain', 'max_correction',
+                          'snap_distance') and p.value <= 0:
+                return f'{p.name} must be > 0'
             if p.name == 'waypoints' and p.value is not None and len(p.value) and (
                     len(p.value) % 2 or len(p.value) < 6):
                 return 'waypoints must be x, y pairs, at least 3 of them'
@@ -143,6 +171,10 @@ class MoveTarget(Node):
         self.y0: float = self.get_parameter('start_y').value
         self.z: float = self.get_parameter('z').value
         self.delay: float = self.get_parameter('start_delay').value
+        self.max_acceleration: float = self.get_parameter('max_acceleration').value
+        self.gain: float = self.get_parameter('position_gain').value
+        self.max_correction: float = self.get_parameter('max_correction').value
+        self.snap_distance: float = self.get_parameter('snap_distance').value
 
         waypoints = self.get_parameter('waypoints').value
         self.loop: SmoothLoop | None = None
@@ -172,18 +204,17 @@ class MoveTarget(Node):
 
         return self.x0, self.y0 + width - d
 
+    def reference(self, distance):
+        """x, y, yaw of the reference point at a distance along the route."""
+        if self.loop is not None:
+            return self.loop.pose(distance)
+        x, y = self.rectangle_position(distance)
+        return x, y, 0.0
+
+    def on_odometry(self, msg):
+        self.odometry = msg
+
     def update(self):
-        if not self.client.service_is_ready():
-            self.get_logger().info(
-                'Waiting for the pose service...',
-                throttle_duration_sec=5.0,
-            )
-            return
-
-        # Avoid accumulating requests if Gazebo responds slowly.
-        if self.pending is not None:
-            return
-
         now = self.get_clock().now().nanoseconds / 1e9
 
         # Start on the first update and restart after a simulation reset.
@@ -193,18 +224,78 @@ class MoveTarget(Node):
             self.start_time = now
             self.previous_time = now
             self.distance = 0.0
+            self.current_speed = 0.0
+            self.snapped_at = None
 
         # Integrate the distance (instead of speed * elapsed time), so a speed
         # change at runtime does not make the target jump along the route.
+        # Speed changes (start included) ramp at max_acceleration, like a
+        # vehicle, so whatever rides on top does not slide.
         dt = now - self.previous_time
         self.previous_time = now
-        if now - self.start_time > self.delay:
-            self.distance += self.speed * dt
+        goal = self.speed if now - self.start_time > self.delay else 0.0
+        step = self.max_acceleration * dt
+        self.current_speed += max(-step, min(step, goal - self.current_speed))
+        self.distance += self.current_speed * dt
 
-        if self.loop is not None:
-            x, y, yaw = self.loop.pose(self.distance)
+        if self.odometry is None:
+            self.get_logger().info(
+                'Waiting for target/odometry...', throttle_duration_sec=5.0)
+            return
+        # Odometry from before the last teleport still shows the old place.
+        stamp = Time.from_msg(self.odometry.header.stamp).nanoseconds / 1e9
+        if self.pending is not None or (
+                self.snapped_at is not None and stamp <= self.snapped_at):
+            return
+
+        pose = self.odometry.pose.pose
+        x, y, z = pose.position.x, pose.position.y, pose.position.z
+        q = pose.orientation
+        yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
+        ref_x, ref_y, ref_yaw = self.reference(self.distance)
+        error_x, error_y, error_z = ref_x - x, ref_y - y, self.z - z
+        if self.snapped_at is None or math.hypot(error_x, error_y) > self.snap_distance:
+            self.snap(ref_x, ref_y, ref_yaw)
+            return
+
+        # Reference velocity and turn rate, from a small step along the route.
+        if self.current_speed > 0:
+            step = 0.05
+            ahead_x, ahead_y, ahead_yaw = self.reference(self.distance + step)
+            scale = self.current_speed / step
+            vx, vy = (ahead_x - ref_x) * scale, (ahead_y - ref_y) * scale
+            yaw_rate = wrap(ahead_yaw - ref_yaw) * scale
         else:
-            (x, y), yaw = self.rectangle_position(self.distance), 0.0
+            vx = vy = yaw_rate = 0.0
+
+        # Correction towards the reference, capped so a big error does not
+        # turn into a sprint.
+        cx, cy = self.gain * error_x, self.gain * error_y
+        c = math.hypot(cx, cy)
+        if c > self.max_correction:
+            cx, cy = cx * self.max_correction / c, cy * self.max_correction / c
+        vx, vy = vx + cx, vy + cy
+
+        # VelocityControl takes the twist in the body frame.
+        cmd = Twist()
+        cmd.linear.x = math.cos(yaw) * vx + math.sin(yaw) * vy
+        cmd.linear.y = -math.sin(yaw) * vx + math.cos(yaw) * vy
+        cmd.linear.z = self.gain * error_z
+        cmd.angular.z = yaw_rate + self.gain * wrap(ref_yaw - yaw)
+        self.cmd_pub.publish(cmd)
+
+    def snap(self, x, y, yaw):
+        """Teleport the target onto the reference and stop it there."""
+        if not self.client.service_is_ready():
+            self.get_logger().info(
+                'Waiting for the pose service...', throttle_duration_sec=5.0)
+            return
+        if self.snapped_at is not None:
+            self.get_logger().warning(
+                f'Target more than {self.snap_distance:g} m off its route, '
+                'teleporting it back')
+        self.stop()
 
         request = SetEntityPose.Request()
         request.entity.name = self.entity
@@ -216,31 +307,50 @@ class MoveTarget(Node):
         request.pose.orientation.w = math.cos(yaw / 2.0)
 
         self.pending = self.client.call_async(request)
-        self.pending.add_done_callback(self.on_response)
+        self.pending.add_done_callback(self.on_snapped)
 
-    def on_response(self, future):
+    def on_snapped(self, future):
         self.pending = None
         try:
             if not future.result().success:
                 raise RuntimeError('Gazebo rejected the pose request')
+            # Done once Gazebo answers: odometry stamped before that can
+            # still show the old place.
+            self.snapped_at = self.get_clock().now().nanoseconds / 1e9
         except Exception as error:
-            self.start_time = None
             self.get_logger().warning(
                 f'Could not move {self.entity}: {error}',
                 throttle_duration_sec=5.0,
             )
 
+    def stop(self):
+        self.cmd_pub.publish(Twist())
+
+
+def wrap(angle):
+    """Angle in [-pi, pi)."""
+    return (angle + math.pi) % (2.0 * math.pi) - math.pi
+
 
 def main(args=None):
-    rclpy.init(args=args)
+    # Own Ctrl+C / kill handling: rclpy's would shut the context down before
+    # the stop command below could be sent. Set explicitly, as a process
+    # started in the background inherits SIGINT ignored.
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
     node = MoveTarget()
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass
     finally:
+        # VelocityControl keeps the last command: without this the target
+        # would drive off in a straight line.
+        node.stop()
+        time.sleep(0.2)   # let the message go out before the process ends
         node.destroy_node()
-        rclpy.shutdown()
+        rclpy.try_shutdown()
 
 
 if __name__ == '__main__':
